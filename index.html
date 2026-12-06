@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plyform — turn 3D models into laser-cut parts</title>
+<meta name="description" content="Free, open-source web app that turns 3D models (STL, OBJ) into stacked slices, twisted slices and waffle grids for laser cutting or 3D printing.">
+<script>
+  // Tema antes de pintar (evita el destello): 'system' | 'light' | 'dark'
+  (function(){ let t='system'; try{ t=localStorage.getItem('plyform.theme')||'system'; }catch(e){}
+    const dark = t==='dark' || (t==='system' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'; document.documentElement.dataset.themePref = t; })();
+</script>
+<link rel="stylesheet" href="src/styles.css">
+<script src="https://cdn.jsdelivr.net/npm/clipper-lib@6.4.2/clipper.js"></script>
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+}}
+</script>
+</head>
+<body class="noModel">
+<header class="topbar">
+  <div class="brand"><b data-i18n="h1">Plyform</b><span data-i18n="sub">slices · twist · waffle</span></div>
+  <nav class="stages" id="stages" role="tablist" aria-label="Stages">
+    <button role="tab" data-stage="model"><span class="n">1</span><span data-i18n="stg_model">Model</span></button>
+    <button role="tab" data-stage="slicing"><span class="n">2</span><span data-i18n="stg_slicing">Slicing</span></button>
+    <button role="tab" data-stage="assembly"><span class="n">3</span><span data-i18n="stg_assembly">Assembly</span></button>
+    <button role="tab" data-stage="sheets"><span class="n">4</span><span data-i18n="stg_sheets">Sheets</span></button>
+  </nav>
+  <div class="actions">
+    <button class="btn ghost icon" id="btnUndo" aria-label="Undo">↶</button>
+    <button class="btn ghost icon" id="btnRedo" aria-label="Redo">↷</button>
+    <button class="btn search" id="btnPalette"><span data-i18n="search">Search commands…</span><span class="k"><kbd>Ctrl</kbd> <kbd>K</kbd></span></button>
+    <button class="btn ghost icon" id="btnAbout" data-tip="about">ⓘ</button>
+    <button class="btn ghost icon" id="btnTheme" aria-label="Theme">◐</button>
+    <div class="seg lang" id="langSeg"><button data-lang="en">EN</button><button data-lang="es">ES</button></div>
+  </div>
+</header>
+
+<div class="body">
+<aside class="panel" id="panel">
+  <!-- 1. Modelo -->
+  <section class="stage" data-stage="model">
+    <h2 data-i18n="stg_model">Model</h2>
+    <p class="lead" data-i18n="lead_model">Load the object you want to build and set its real size.</p>
+    <div class="drop">
+      <div data-i18n="drop_short">Drop an STL or OBJ file here</div>
+      <button class="btn primary" data-act="open" style="margin-top:8px" data-i18n="open">Open file…</button>
+    </div>
+    <div class="info" id="modelInfo" style="margin-top:10px">—</div>
+    <div class="grp">
+      <div class="row"><label for="in_size" data-i18n="size">Longest side of the object</label><span><input id="in_size" type="number" data-p="size" min="10" step="1"><span class="unit">mm</span></span></div>
+      <label class="check"><input type="checkbox" id="ghost"> <span data-i18n="ghost">Show original model</span></label>
+    </div>
+    <div class="grp">
+      <h3 data-i18n="examples">Examples</h3>
+      <div class="examples" data-examples></div>
+    </div>
+    <div class="stage-warns" data-warns="model"></div>
+    <div class="next"><span></span><button class="btn primary" data-go="slicing"><span data-i18n="next_slicing">Next: Slicing</span> →</button></div>
+  </section>
+
+  <!-- 2. Seriado -->
+  <section class="stage" data-stage="slicing">
+    <h2 data-i18n="stg_slicing">Slicing</h2>
+    <p class="lead" data-i18n="lead_slicing">Choose the material and how the object is cut.</p>
+    <div class="grp"><h3 data-i18n="g_tech">Technique</h3>
+      <div class="techs" id="techs" role="group"></div>
+      <div class="help" id="techHelp"></div>
+      <div data-show="twist">
+        <div class="row"><label for="in_twist" data-i18n="twist">Turn per slice</label><input type="range" min="-15" max="15" step="0.5" data-p="twist" aria-label="twist"><span><input id="in_twist" type="number" data-p="twist" step="0.5" style="width:60px"><span class="unit">°</span></span></div>
+      </div>
+      <div data-show="waffle">
+        <div class="row"><label for="in_pitch" data-i18n="pitch">Distance between ribs</label><span><input id="in_pitch" type="number" data-p="pitch" min="5" step="1"><span class="unit">mm</span></span></div>
+        <div class="help" data-i18n="help_pitch"></div>
+      </div>
+    </div>
+    <div class="grp"><h3 data-i18n="g_material">Material</h3>
+      <div class="mats" id="mats" role="group"></div>
+      <div class="row"><label for="in_thick" data-i18n="thick">Thickness</label><span><input id="in_thick" type="number" data-p="thick" min="0.3" step="0.1"><span class="unit">mm</span></span></div>
+      <div class="chips" id="thickChips"></div>
+      <div class="help" id="matHelp"></div>
+    </div>
+    <div class="grp" data-show="layers"><h3 data-i18n="g_dir">Cutting direction</h3>
+      <div class="seg dirseg" id="axisSeg"><button data-a="z">Z</button><button data-a="x">X</button><button data-a="y">Y</button><button data-a="tilt" data-i18n="dir_tilt">Tilted</button></div>
+      <div data-show="tilt">
+        <div class="row"><label for="in_tilt" data-i18n="tilt">Tilt</label><input type="range" min="0" max="90" step="1" data-p="tilt" aria-label="tilt"><span><input id="in_tilt" type="number" data-p="tilt" min="0" max="90" step="1" style="width:60px"><span class="unit">°</span></span></div>
+        <div class="row"><label for="in_azim" data-i18n="azim">Turn</label><input type="range" min="0" max="359" step="1" data-p="azim" aria-label="azim"><span><input id="in_azim" type="number" data-p="azim" min="0" max="359" step="1" style="width:60px"><span class="unit">°</span></span></div>
+      </div>
+      <div class="help" data-i18n="help_dir"></div>
+    </div>
+    <div class="grp" data-show="layers"><h3 data-i18n="g_gap">Spacing</h3>
+      <div class="row"><label for="in_gap" data-i18n="gap">Gap between slices</label><span><input id="in_gap" type="number" data-p="gap" min="0" step="0.5"><span class="unit">mm</span></span></div>
+      <div class="help" data-i18n="help_gap"></div>
+      <div class="help" style="margin-bottom:4px;color:var(--ink);font-weight:600" data-i18n="gm_title"></div>
+      <div class="radios" role="radiogroup">
+        <label class="radio"><input type="radio" name="gapMode" value="shift" data-p="gapMode"><span><b data-i18n="gm_shift"></b><small data-i18n="gm_shift_h"></small></span></label>
+        <label class="radio"><input type="radio" name="gapMode" value="keep" data-p="gapMode"><span><b data-i18n="gm_keep"></b><small data-i18n="gm_keep_h"></small></span></label>
+      </div>
+    </div>
+    <div class="grp" data-show="layers"><h3 data-i18n="g_hollow">Hollowing</h3>
+      <label class="check"><input type="checkbox" data-p="hollow" id="in_hollow"> <span data-i18n="hollow">Hollow out</span></label>
+      <div class="help" data-i18n="help_hollow"></div>
+      <div data-show="hollow">
+        <div class="row"><label for="in_wall" data-i18n="wall">Wall thickness</label><span><input id="in_wall" type="number" data-p="wall" min="1" step="0.5"><span class="unit">mm</span></span></div>
+        <div class="row"><label for="in_caps" data-i18n="caps">Solid slices at each end</label><input id="in_caps" type="number" data-p="caps" min="0" step="1"></div>
+      </div>
+    </div>
+    <div class="stage-warns" data-warns="slicing"></div>
+    <details class="adv" open data-adv="list"><summary><span data-i18n="sec_list">Slices</span>&nbsp;<span class="num" id="listCount"></span></summary>
+      <div class="list"><table><thead><tr><th>#</th><th data-i18n="th_pos">Position</th><th data-i18n="th_parts">Parts</th><th data-i18n="th_adj">Adjustments</th></tr></thead><tbody id="listBody"></tbody></table></div>
+      <div class="hint" data-i18n="list_hint">↑ ↓ move · Shift extends the selection · Ctrl adds one</div>
+    </details>
+    <div class="next"><button class="btn" data-go="model">← <span data-i18n="stg_model">Model</span></button><button class="btn primary" data-go="assembly"><span data-i18n="next_assembly">Next: Assembly</span> →</button></div>
+  </section>
+
+  <!-- 3. Ensamble -->
+  <section class="stage" data-stage="assembly">
+    <h2 data-i18n="stg_assembly">Assembly</h2>
+    <p class="lead" data-i18n="lead_assembly">What keeps the slices aligned and together.</p>
+    <div data-show="waffle">
+      <div class="help" data-i18n="help_slots"></div>
+      <div class="row"><label for="in_slotFit" data-i18n="slotFit">Slot clearance</label><span><input id="in_slotFit" type="number" data-p="slotFit" min="0" max="2" step="0.05"><span class="unit">mm</span></span></div>
+      <div class="help" data-i18n="help_slotfit"></div>
+    </div>
+    <div data-show="layers">
+    <div class="row"><label for="in_rods" data-i18n="rods">Dowels / rods</label>
+      <select id="in_rods" data-p="rods"><option value="0" data-i18n="rods_none">None</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></div>
+    <div class="row" data-show="rods"><label for="in_rodD" data-i18n="rodD">Dowel diameter</label><span><input id="in_rodD" type="number" data-p="rodD" min="1" step="0.5"><span class="unit">mm</span></span></div>
+    <div data-show="laser"><label class="check"><input type="checkbox" data-p="guide" id="in_guide"> <span data-i18n="guide">Score the next slice's outline (glue guide)</span></label></div>
+    </div>
+    <div class="stage-warns" data-warns="assembly"></div>
+    <div class="next"><button class="btn" data-go="slicing">← <span data-i18n="stg_slicing">Slicing</span></button><button class="btn primary" data-go="sheets"><span data-i18n="next_sheets">Next: Sheets</span> →</button></div>
+  </section>
+
+  <!-- 4. Hojas -->
+  <section class="stage" data-stage="sheets">
+    <h2 data-i18n="stg_sheets">Sheets</h2>
+    <p class="lead" id="leadSheets"></p>
+    <div class="row"><label for="in_preset" id="lblPreset">Sheet</label><select id="in_preset"></select></div>
+    <div class="row"><label data-i18n="sheet_wh">Width × height</label>
+      <span><input type="number" data-p="sheetW" min="50" step="10" style="width:68px" aria-label="W"> × <input type="number" data-p="sheetH" min="50" step="10" style="width:68px" aria-label="H"></span></div>
+    <div class="row"><label for="in_spacing" data-i18n="spacing">Space between parts</label><span><input id="in_spacing" type="number" data-p="spacing" min="0" step="0.5"><span class="unit">mm</span></span></div>
+    <div class="help" data-i18n="help_spacing"></div>
+    <details class="adv" data-adv="sheets"><summary data-i18n="fine">Fine-tuning</summary>
+      <div class="row"><label for="in_margin" data-i18n="margin">Edge margin</label><span><input id="in_margin" type="number" data-p="margin" min="0" step="1"><span class="unit">mm</span></span></div>
+      <div class="help" data-i18n="help_margin"></div>
+      <div data-show="laser">
+        <div class="row"><label for="in_kerf" data-i18n="kerf">Laser kerf</label><span><input id="in_kerf" type="number" data-p="kerf" min="0" step="0.05"><span class="unit">mm</span></span></div>
+        <div class="help" data-i18n="kerf_hint"></div>
+      </div>
+    </details>
+    <div class="stage-warns" data-warns="sheets"></div>
+    <div class="grp">
+      <h3 data-i18n="export">Export</h3>
+      <div style="display:flex;gap:6px;flex-wrap:wrap" id="exportBtns"></div>
+      <div class="help" id="exportHelp" style="margin-top:6px"></div>
+    </div>
+    <div class="next"><button class="btn" data-go="assembly">← <span data-i18n="stg_assembly">Assembly</span></button><span></span></div>
+  </section>
+</aside>
+
+<main class="work" id="work">
+  <section class="pane" id="pane3d" aria-label="3D">
+    <div class="phead"><span class="t" data-i18n="pane_3d">3D model</span>
+      <button class="btn ghost icon" data-act="max3d" data-tip="t_max">⤢</button></div>
+    <div class="vbody">
+      <div id="v3d"></div>
+      <div class="views">
+        <button class="btn icon" data-act="modeMove" id="bMove" data-tip="t_move">✥</button>
+        <button class="btn icon" data-act="modeRot" id="bRot" data-tip="t_rot">⟳</button>
+        <span style="height:8px"></span>
+        <button class="btn" data-act="fit" data-tip="t_fit">⌖</button>
+        <button class="btn" data-act="iso" data-tip="t_iso">Iso</button>
+        <button class="btn" data-act="front" data-tip="t_front">F</button>
+        <button class="btn" data-act="top" data-tip="t_top">T</button>
+      </div>
+      <div class="dim" id="dim"></div>
+      <div class="hint3d" id="hint3d"></div>
+      <div class="pill" id="pill3d" data-i18n="busy">Computing…</div>
+    </div>
+  </section>
+  <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" tabindex="0"></div>
+  <section class="pane" id="paneSheets" aria-label="Sheets">
+    <div class="phead"><span class="t" id="sheetsHead">—</span>
+      <span id="paneExport" style="display:flex;gap:6px"></span>
+      <button class="btn ghost icon" data-act="maxSheets" data-tip="t_max">⤢</button></div>
+    <div class="vbody"><div id="vsheets"></div><div class="hoverinfo" id="hoverInfo"></div></div>
+  </section>
+  <div class="empty" id="empty">
+    <div class="card">
+      <h2 data-i18n="empty_title">Turn a 3D model into parts for the laser</h2>
+      <p data-i18n="empty_sub">Slices you can adjust one by one, nested on sheets, ready to cut.</p>
+      <div class="drop">
+        <div data-i18n="drop_long">Drag an STL or OBJ file anywhere in this window</div>
+        <button class="btn primary" data-act="open" data-i18n="open">Open file…</button>
+      </div>
+      <div class="hint" style="margin-bottom:8px" data-i18n="or_example">…or start from an example</div>
+      <div class="examples" data-examples></div>
+    </div>
+  </div>
+</main>
+
+<aside class="inspector" id="inspector" aria-label="Inspector"><div class="insp" id="insp"></div></aside>
+</div>
+
+<footer class="statusbar">
+  <div class="busy" id="busy"><span class="spin"></span><span data-i18n="busy">Computing…</span></div>
+  <div class="stats" id="stats"></div>
+  <button class="btn diag" id="btnDiag"></button>
+  <div class="diagpop" id="diagPop" role="dialog" aria-label="Diagnostics"></div>
+</footer>
+
+<input type="file" id="file" accept=".stl,.obj" hidden>
+<div class="dropmask" data-i18n="drop_now">Drop to open</div>
+<div class="scrim" id="scrim"></div>
+<div class="palette" id="palette" role="dialog" aria-modal="true" aria-label="Commands">
+  <input type="search" id="palIn" autocomplete="off" spellcheck="false">
+  <ul id="palList" role="listbox"></ul>
+</div>
+
+<dialog id="about" class="about" aria-labelledby="aboutTitle">
+  <h2 id="aboutTitle">Plyform <span class="hint num" id="aboutVer"></span></h2>
+  <p data-i18n="about_what"></p>
+  <p><span data-i18n="about_by">Created by</span> <b>Diego Navarro</b> · axia.di</p>
+  <p data-i18n="about_lic"></p>
+  <p><a id="aboutSrc" target="_blank" rel="noopener"></a></p>
+  <form method="dialog"><button class="btn primary" data-i18n="close">Close</button></form>
+</dialog>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

@@ -9,19 +9,23 @@
   // Tema antes de pintar (evita el destello): 'system' | 'light' | 'dark'
   (function(){ let t='system'; try{ t=localStorage.getItem('plyform.theme')||'system'; }catch(e){}
     const dark = t==='dark' || (t==='system' && matchMedia('(prefers-color-scheme: dark)').matches);
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light'; document.documentElement.dataset.themePref = t; })();
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'; document.documentElement.dataset.themePref = t;
+    try{ if (localStorage.getItem('plyform.panelOff')==='1') document.documentElement.classList.add('panelOffInit'); }catch(e){} })();
 </script>
 <link rel="stylesheet" href="src/styles.css">
 <script src="https://cdn.jsdelivr.net/npm/clipper-lib@6.4.2/clipper.js"></script>
 <script type="importmap">
 {"imports":{
   "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+  "three-mesh-bvh":"https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.7.8/build/index.module.js",
+  "three-bvh-csg":"https://cdn.jsdelivr.net/npm/three-bvh-csg@0.0.17/build/index.module.js"
 }}
 </script>
 </head>
 <body class="noModel">
 <header class="topbar">
+  <button class="btn ghost icon" id="btnPanel" aria-controls="panel" aria-expanded="true" data-tip="t_panel_hide">◧</button>
   <div class="brand"><b data-i18n="h1">Plyform</b><span data-i18n="sub">slices · twist · waffle</span></div>
   <nav class="stages" id="stages" role="tablist" aria-label="Stages">
     <button role="tab" data-stage="model"><span class="n">1</span><span data-i18n="stg_model">Model</span></button>
@@ -30,6 +34,11 @@
     <button role="tab" data-stage="sheets"><span class="n">4</span><span data-i18n="stg_sheets">Sheets</span></button>
   </nav>
   <div class="actions">
+    <div class="seg viewseg" id="viewSeg" role="group" aria-label="View mode">
+      <button data-view="3d" data-i18n="v_3d" data-tip="t_v3d">3D</button>
+      <button data-view="split" data-i18n="v_split" data-tip="t_vsplit">Split</button>
+      <button data-view="sheets" data-i18n="v_sheets" data-tip="t_vsheets">Sheets</button>
+    </div>
     <button class="btn ghost icon" id="btnUndo" aria-label="Undo">↶</button>
     <button class="btn ghost icon" id="btnRedo" aria-label="Redo">↷</button>
     <button class="btn search" id="btnPalette"><span data-i18n="search">Search commands…</span><span class="k"><kbd>Ctrl</kbd> <kbd>K</kbd></span></button>
@@ -54,6 +63,17 @@
       <div class="row"><label for="in_size" data-i18n="size">Longest side of the object</label><span><input id="in_size" type="number" data-p="size" min="10" step="1"><span class="unit">mm</span></span></div>
       <label class="check"><input type="checkbox" id="ghost"> <span data-i18n="ghost">Show original model</span></label>
     </div>
+    <div class="grp" id="modsGrp"><h3 data-i18n="g_mods">3D Modifiers (non-destructive)</h3>
+      <div class="help" data-i18n="mods_help">Cut, flatten or add blocks/pedestals before slicing. The original STL/OBJ is never modified.</div>
+      <div class="mod-add">
+        <button class="btn" data-modadd="sub_box" data-i18n="mod_sub_box">− Cut box</button>
+        <button class="btn" data-modadd="sub_plane" data-i18n="mod_sub_plane">− Cut plane</button>
+        <button class="btn" data-modadd="add_box" data-i18n="mod_add_box">+ Block</button>
+        <button class="btn" data-modadd="add_cyl" data-i18n="mod_add_cyl">+ Cylinder</button>
+      </div>
+      <div id="modsList" class="mods-list"></div>
+      <div id="modEdit" class="mod-edit"></div>
+    </div>
     <div class="grp">
       <h3 data-i18n="examples">Examples</h3>
       <div class="examples" data-examples></div>
@@ -75,13 +95,81 @@
       <div data-show="waffle">
         <div class="row"><label for="in_pitch" data-i18n="pitch">Distance between ribs</label><span><input id="in_pitch" type="number" data-p="pitch" min="5" step="1"><span class="unit">mm</span></span></div>
         <div class="help" data-i18n="help_pitch"></div>
+        <div class="row"><label for="in_wCross" data-i18n="w_cross">Crossing angle</label><input type="range" min="25" max="90" step="1" data-p="wCrossAngle" aria-label="crossing angle"><span><input id="in_wCross" type="number" data-p="wCrossAngle" min="25" max="90" step="1" style="width:56px"><span class="unit">°</span></span></div>
+        <div class="row"><label for="in_wPitch" data-i18n="w_pitch">Grid tilt (pitch)</label><input type="range" min="-45" max="45" step="1" data-p="wPitch" aria-label="grid pitch"><span><input id="in_wPitch" type="number" data-p="wPitch" min="-45" max="45" step="1" style="width:56px"><span class="unit">°</span></span></div>
+        <div class="row"><label for="in_wYaw" data-i18n="w_yaw">Grid rotation (yaw)</label><input type="range" min="0" max="90" step="1" data-p="wYaw" aria-label="grid yaw"><span><input id="in_wYaw" type="number" data-p="wYaw" min="0" max="90" step="1" style="width:56px"><span class="unit">°</span></span></div>
+      </div>
+      <div data-show="ribs">
+        <div class="row"><label for="in_pitch_r" data-i18n="pitch">Distance between ribs</label><span><input id="in_pitch_r" type="number" data-p="pitch" min="5" step="1"><span class="unit">mm</span></span></div>
+        <div class="row"><label for="in_spineCnt" data-i18n="spine_count">Spines</label><span><input id="in_spineCnt" type="number" data-p="spineCount" min="1" max="3" step="1" style="width:60px"></span></div>
+        <div class="row"><label for="in_spineOffX" data-i18n="spine_off_x">Offset X</label><span><input id="in_spineOffX" type="number" data-p="spineOffX" step="1" style="width:68px"><span class="unit">mm</span></span></div>
+        <div class="row"><label for="in_spineOffY" data-i18n="spine_off_y">Offset Y</label><span><input id="in_spineOffY" type="number" data-p="spineOffY" step="1" style="width:68px"><span class="unit">mm</span></span></div>
+        <div class="row"><label for="in_spineTilt" data-i18n="spine_tilt">Spine tilt (pitch)</label><input type="range" min="-60" max="60" step="1" data-p="spineTilt" aria-label="spine tilt"><span><input id="in_spineTilt" type="number" data-p="spineTilt" min="-60" max="60" step="1" style="width:56px"><span class="unit">°</span></span></div>
+        <div class="row"><label for="in_spineYaw" data-i18n="spine_yaw">Spine turn (yaw)</label><input type="range" min="0" max="180" step="1" data-p="spineYaw" aria-label="spine yaw"><span><input id="in_spineYaw" type="number" data-p="spineYaw" min="0" max="180" step="1" style="width:56px"><span class="unit">°</span></span></div>
+      </div>
+      <div data-show="unfold">
+        <div class="row"><label for="in_unfoldF" data-i18n="unfold_faces">Target triangles</label><input id="in_unfoldF_r" type="range" min="40" max="400" step="10" data-p="unfoldFaces" aria-label="target triangles"><span><input id="in_unfoldF" type="number" data-p="unfoldFaces" min="40" max="400" step="10" style="width:60px"></span></div>
+        <div class="row"><label for="in_tabW" data-i18n="unfold_tab">Glue tab width</label><span><input id="in_tabW" type="number" data-p="tabWidth" min="1" max="20" step="0.5" style="width:60px"><span class="unit">mm</span></span></div>
+        <div class="help num" id="unfoldStats"></div>
+      </div>
+      <div data-show="radial">
+        <div class="row"><label for="in_radCount" data-i18n="rad_count">Radial ribs</label><span><input id="in_radCount" type="number" data-p="radCount" min="3" max="36" step="1" style="width:60px"></span></div>
+        <div class="row"><label for="in_radAxis" data-i18n="rad_axis">Central axis</label>
+          <select id="in_radAxis" data-p="radAxis"><option value="z">Z</option><option value="x">X</option><option value="y">Y</option></select></div>
+        <div class="row"><label for="in_radRings" data-i18n="rad_rings">Core rings</label>
+          <select id="in_radRings" data-p="radRings"><option value="0">0</option><option value="1">1</option><option value="2">2</option></select></div>
+        <div class="row"><label for="in_radOffX" data-i18n="rad_off_x">Axis offset X</label><span><input id="in_radOffX" type="number" data-p="radOffX" step="1" style="width:68px"><span class="unit">mm</span></span></div>
+        <div class="row"><label for="in_radOffY" data-i18n="rad_off_y">Axis offset Y</label><span><input id="in_radOffY" type="number" data-p="radOffY" step="1" style="width:68px"><span class="unit">mm</span></span></div>
+        <div class="row"><label for="in_radPitch" data-i18n="rad_pitch">Axis tilt (pitch)</label><input type="range" min="-45" max="45" step="1" data-p="radPitch" aria-label="radial pitch"><span><input id="in_radPitch" type="number" data-p="radPitch" min="-45" max="45" step="1" style="width:56px"><span class="unit">°</span></span></div>
+        <div class="row"><label for="in_radYaw" data-i18n="rad_yaw">Start angle (yaw)</label><input type="range" min="0" max="359" step="1" data-p="radYaw" aria-label="radial yaw"><span><input id="in_radYaw" type="number" data-p="radYaw" min="0" max="359" step="1" style="width:56px"><span class="unit">°</span></span></div>
+        <div class="row"><label for="in_radAngles" data-i18n="rad_angles">Custom angles</label><input id="in_radAngles" type="text" data-p="radAngles" placeholder="auto" style="width:92px;text-align:right"></div>
       </div>
     </div>
-    <div class="grp"><h3 data-i18n="g_material">Material</h3>
+    <div class="grp"><h3 data-i18n="g_process">Process</h3>
+      <div class="seg dirseg" id="procSeg" role="group" aria-label="Process">
+        <button data-proc="laser" data-i18n="proc_laser">Laser</button>
+        <button data-proc="cnc" data-i18n="proc_cnc">CNC Router</button>
+        <button data-proc="print" data-i18n="proc_print">3D Print</button>
+      </div>
+      <h3 data-i18n="g_material" style="margin-top:8px">Material</h3>
       <div class="mats" id="mats" role="group"></div>
       <div class="row"><label for="in_thick" data-i18n="thick">Thickness</label><span><input id="in_thick" type="number" data-p="thick" min="0.3" step="0.1"><span class="unit">mm</span></span></div>
       <div class="chips" id="thickChips"></div>
+      <div data-show="layers">
+        <div class="row"><label for="in_thickPat" data-i18n="thick_pat">Pattern (ABAB)</label><input id="in_thickPat" type="text" data-p="thickPattern" placeholder="6, 3" style="width:92px;text-align:right"></div>
+        <div class="chips" id="thickPatChips"></div>
+        <div class="help" data-i18n="thick_pat_help"></div>
+      </div>
+      <div data-show="waffleOrRibs">
+        <div class="row"><label for="in_thickA" data-i18n="thick_a">Rib A thickness (X)</label><span><input id="in_thickA" type="number" data-p="thickA" min="0.3" step="0.1" placeholder="auto" style="width:72px"><span class="unit">mm</span></span></div>
+        <div class="row"><label for="in_thickB" data-i18n="thick_b">Rib B thickness (Y)</label><span><input id="in_thickB" type="number" data-p="thickB" min="0.3" step="0.1" placeholder="auto" style="width:72px"><span class="unit">mm</span></span></div>
+      </div>
       <div class="help" id="matHelp"></div>
+      <div data-show="laser">
+        <div class="row"><label for="in_mfg_kerf" data-i18n="kerf">Laser kerf</label><span><input id="in_mfg_kerf" type="number" data-mfg="kerf" min="0" step="0.05"><span class="unit">mm</span></span></div>
+        <div class="row"><label for="in_mfg_fit_l" data-i18n="fit_clearance">Fit clearance</label><span><input id="in_mfg_fit_l" type="number" data-mfg="fitClearance" min="0" max="3" step="0.05"><span class="unit">mm</span></span></div>
+        <label class="check"><input type="checkbox" data-mfg="applyKerfOffset" id="in_applyKerf"> <span data-i18n="apply_kerf">Compensate kerf on export (kerf/2)</span></label>
+        <div class="help" data-i18n="apply_kerf_help"></div>
+      </div>
+      <div data-show="cnc">
+        <div class="row"><label for="in_toolD" data-i18n="tool_d">Endmill diameter</label><span><input id="in_toolD" type="number" data-mfg="toolDiameter" min="0.5" max="25" step="0.125"><span class="unit">mm</span></span></div>
+        <div class="chips" id="toolChips"></div>
+        <div class="help num" id="toolRadiusRo"></div>
+        <div class="row"><label for="in_mfg_fit_c" data-i18n="fit_clearance">Fit clearance</label><span><input id="in_mfg_fit_c" type="number" data-mfg="fitClearance" min="0" max="3" step="0.05"><span class="unit">mm</span></span></div>
+        <div class="help" style="margin-bottom:4px;color:var(--ink);font-weight:600" data-i18n="relief_type">Slot corner relief</div>
+        <div class="seg dirseg" id="reliefSeg" role="group" aria-label="Slot corner relief">
+          <button data-rel="none" data-i18n="rel_none">None</button>
+          <button data-rel="dogbone" data-i18n="rel_dogbone">Dogbone</button>
+          <button data-rel="tbone" data-i18n="rel_tbone">T-bone</button>
+        </div>
+        <div class="help" data-i18n="cnc_cam_help"></div>
+      </div>
+      <div data-show="print">
+        <div class="row"><label for="in_xyComp" data-i18n="xy_comp">XY compensation</label><span><input id="in_xyComp" type="number" data-mfg="xyCompensation" min="0" max="2" step="0.05"><span class="unit">mm</span></span></div>
+        <div class="help" data-i18n="xy_comp_help"></div>
+        <div class="row"><label data-i18n="bed_wh">Build plate W × D</label>
+          <span><input type="number" data-mfg="bedWidth" min="50" step="10" style="width:62px" aria-label="Bed W"> × <input type="number" data-mfg="bedDepth" min="50" step="10" style="width:62px" aria-label="Bed D"></span></div>
+      </div>
     </div>
     <div class="grp" data-show="layers"><h3 data-i18n="g_dir">Cutting direction</h3>
       <div class="seg dirseg" id="axisSeg"><button data-a="z">Z</button><button data-a="x">X</button><button data-a="y">Y</button><button data-a="tilt" data-i18n="dir_tilt">Tilted</button></div>
@@ -120,16 +208,23 @@
   <section class="stage" data-stage="assembly">
     <h2 data-i18n="stg_assembly">Assembly</h2>
     <p class="lead" data-i18n="lead_assembly">What keeps the slices aligned and together.</p>
-    <div data-show="waffle">
+    <div data-show="interlock">
       <div class="help" data-i18n="help_slots"></div>
       <div class="row"><label for="in_slotFit" data-i18n="slotFit">Slot clearance</label><span><input id="in_slotFit" type="number" data-p="slotFit" min="0" max="2" step="0.05"><span class="unit">mm</span></span></div>
       <div class="help" data-i18n="help_slotfit"></div>
+    </div>
+    <div class="grp" data-show="notUnfold">
+      <label class="check"><input type="checkbox" data-p="slottedBase" id="in_slottedBase"> <span data-i18n="slotted_base">Add slotted base plate</span></label>
+      <div class="help" data-i18n="base_help"></div>
+      <div data-show="slottedBase">
+        <div class="row"><label for="in_baseMargin" data-i18n="base_margin">Base margin</label><span><input id="in_baseMargin" type="number" data-p="baseMargin" min="4" max="60" step="1"><span class="unit">mm</span></span></div>
+      </div>
     </div>
     <div data-show="layers">
     <div class="row"><label for="in_rods" data-i18n="rods">Dowels / rods</label>
       <select id="in_rods" data-p="rods"><option value="0" data-i18n="rods_none">None</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></div>
     <div class="row" data-show="rods"><label for="in_rodD" data-i18n="rodD">Dowel diameter</label><span><input id="in_rodD" type="number" data-p="rodD" min="1" step="0.5"><span class="unit">mm</span></span></div>
-    <div data-show="laser"><label class="check"><input type="checkbox" data-p="guide" id="in_guide"> <span data-i18n="guide">Score the next slice's outline (glue guide)</span></label></div>
+    <div data-show="sheet"><label class="check"><input type="checkbox" data-p="guide" id="in_guide"> <span data-i18n="guide">Score the next slice's outline (glue guide)</span></label></div>
     </div>
     <div class="stage-warns" data-warns="assembly"></div>
     <div class="next"><button class="btn" data-go="slicing">← <span data-i18n="stg_slicing">Slicing</span></button><button class="btn primary" data-go="sheets"><span data-i18n="next_sheets">Next: Sheets</span> →</button></div>
@@ -163,6 +258,7 @@
 </aside>
 
 <main class="work" id="work">
+  <button class="btn panel-tab" id="panelTab" data-tip="t_panel_show" aria-controls="panel" aria-expanded="false">▸</button>
   <section class="pane" id="pane3d" aria-label="3D">
     <div class="phead"><span class="t" data-i18n="pane_3d">3D model</span>
       <button class="btn ghost icon" data-act="max3d" data-tip="t_max">⤢</button></div>
@@ -171,6 +267,7 @@
       <div class="views">
         <button class="btn icon" data-act="modeMove" id="bMove" data-tip="t_move">✥</button>
         <button class="btn icon" data-act="modeRot" id="bRot" data-tip="t_rot">⟳</button>
+        <button class="btn icon" data-act="modeScale" id="bScale" data-tip="t_scale" style="display:none">⤢</button>
         <span style="height:8px"></span>
         <button class="btn" data-act="fit" data-tip="t_fit">⌖</button>
         <button class="btn" data-act="iso" data-tip="t_iso">Iso</button>
@@ -182,7 +279,7 @@
       <div class="pill" id="pill3d" data-i18n="busy">Computing…</div>
     </div>
   </section>
-  <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" tabindex="0"></div>
+  <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" tabindex="0" data-tip="t_splitter"></div>
   <section class="pane" id="paneSheets" aria-label="Sheets">
     <div class="phead"><span class="t" id="sheetsHead">—</span>
       <span id="paneExport" style="display:flex;gap:6px"></span>

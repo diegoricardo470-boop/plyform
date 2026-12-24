@@ -4,10 +4,11 @@
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import * as THREE from 'three';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { $, MATERIALS, P, S, isWaffle } from './core.js';
+import { $, MATERIALS, P, S, isInterlocking, isUnfold, isWaffle } from './core.js';
 import { NF, tr } from './i18n.js';
-import { frameMatrix, toMM } from './geometry.js';
-import { mutate } from './actions.js';
+import { bboxOf, frameMatrix, toMM } from './geometry.js';
+import { mutate, updateModifierTransform } from './actions.js';
+import { modifierMatrix, modifierPrimitiveGeo } from './modifiers.js';
 import { select } from './panels.js';
 
 // ---------- 3D scene ----------
@@ -28,7 +29,14 @@ const matSel  = new THREE.MeshStandardMaterial({color:0x3767d1, roughness:.6});
 const matHov  = new THREE.MeshStandardMaterial({color:0x9db7ec, roughness:.8});
 const matEdge = new THREE.LineBasicMaterial({color:0x6b5137});
 const matRod  = new THREE.MeshStandardMaterial({color:0x8f8a84, metalness:.4, roughness:.5});
-let sliceObjs = [], sliceById = new Map(), ghost = null, rodObjs = [];
+let sliceObjs = [], sliceById = new Map(), ghost = null, rodObjs = [], modObjs = [], unfoldObj = null;
+const PAL_ISLANDS = [0xd4b483, 0xb6c8d8, 0xc9b4cf, 0xbad1b0, 0xdfb9a0, 0xc7c3a8, 0xa8c8c5, 0xd8b5be];
+const matModSub = new THREE.MeshBasicMaterial({color:0xdc2626, transparent:true, opacity:0.16, depthWrite:false, side:THREE.DoubleSide});
+const matModSubSel = new THREE.MeshBasicMaterial({color:0xdc2626, transparent:true, opacity:0.28, depthWrite:false, side:THREE.DoubleSide});
+const matModAdd = new THREE.MeshBasicMaterial({color:0x059669, transparent:true, opacity:0.18, depthWrite:false, side:THREE.DoubleSide});
+const matModAddSel = new THREE.MeshBasicMaterial({color:0x059669, transparent:true, opacity:0.32, depthWrite:false, side:THREE.DoubleSide});
+const matModWireSub = new THREE.LineBasicMaterial({color:0xef4444});
+const matModWireAdd = new THREE.LineBasicMaterial({color:0x10b981});
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function applyTheme3D(){
@@ -46,15 +54,42 @@ function applyMaterialLook(){
 function build3D(){
   for (const o of [...sliceObjs, ...rodObjs]){ o.traverse(c=>{ if(c.geometry) c.geometry.dispose(); }); root.remove(o); }
   sliceObjs=[]; rodObjs=[]; sliceById.clear();
-  const t=+P.thick, B=frameMatrix();
+  if (unfoldObj){ unfoldObj.traverse(c=>{ if(c.geometry) c.geometry.dispose(); if(c.isMesh && c.material && c.material.dispose) c.material.dispose(); }); root.remove(unfoldObj); unfoldObj = null; }
+  if (isUnfold() && S.unfold){
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(S.unfold.previewPos.slice(), 3));
+    geo.computeVertexNormals();
+    const colors = new Float32Array(S.unfold.faces * 9);
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const mat = new THREE.MeshStandardMaterial({vertexColors:true, roughness:0.78, flatShading:true, side:THREE.DoubleSide});
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.userData.unfold = true;
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 1), matEdge);
+    const g = new THREE.Group();
+    g.add(mesh); g.add(edges);
+    root.add(g); unfoldObj = g; sliceObjs.push(g);
+    updateGhost(); highlight();
+    root.position.set(0,0,0); root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(g);
+    if (!box.isEmpty()){
+      const c = box.getCenter(new THREE.Vector3());
+      root.position.set(-c.x, -box.min.y, -c.z); root.updateMatrixWorld(true);
+      const size = box.getSize(new THREE.Vector3()).length();
+      gridScale = Math.max(size*1.6, 200)/1000; grid.scale.setScalar(gridScale);
+      if (S.fitCam){ view('iso', true); S.fitCam=false; }
+    }
+    return;
+  }
+  const B=frameMatrix();
   for (const s of S.slices){
     if (s.removed || !s.ex.length) continue;
+    const ti = s.t || +P.thick;
     const g = new THREE.Group(); g.userData.slice = s.i;
     for (const e of s.ex){
       const toV = path => toMM(path).map(([x,y])=>new THREE.Vector2(x,y));
       const shape = new THREE.Shape(toV(e.outer));
       for (const h of e.holes) shape.holes.push(new THREE.Path(toV(h)));
-      const geo = new THREE.ExtrudeGeometry(shape, {depth:t, bevelEnabled:false, curveSegments:1});
+      const geo = new THREE.ExtrudeGeometry(shape, {depth:ti, bevelEnabled:false, curveSegments:1});
       geo.applyMatrix4(new THREE.Matrix4().makeTranslation(0,0,s.phys)); geo.applyMatrix4(s.fr ? frameMatrix(s.fr) : B);
       const mesh = new THREE.Mesh(geo, matBase); mesh.userData.slice = s.i;
       g.add(mesh);
@@ -63,7 +98,7 @@ function build3D(){
     root.add(g); sliceObjs.push(g); sliceById.set(s.i, g);
   }
   if (S.rodPts.length){
-    const z0 = S.rodRun[0].phys, z1 = S.rodRun[1].phys + t;
+    const z0 = S.rodRun[0].phys, last = S.rodRun[1], z1 = last.phys + (last.t || +P.thick);
     for (const [x,y] of S.rodPts){
       const geo = new THREE.CylinderGeometry(P.rodD/2*0.96, P.rodD/2*0.96, z1-z0, 20);
       geo.rotateX(Math.PI/2); geo.translate(x, y, (z0+z1)/2); geo.applyMatrix4(B);
@@ -82,17 +117,53 @@ function build3D(){
     if (S.fitCam){ view('iso', true); S.fitCam=false; }
   }
 }
+function buildModPreviews(){
+  for (const o of modObjs){ o.traverse(c=>{ if (c.geometry) c.geometry.dispose(); }); root.remove(o); }
+  modObjs = [];
+  if (!S.mods || !S.mods.length) return;
+  for (const mod of S.mods){
+    if (!mod.enabled) continue;
+    const isSel = mod.id === S.modSel;
+    const isAdd = mod.op === 'union';
+    const geo = modifierPrimitiveGeo(mod);
+    const g = new THREE.Group();
+    g.userData.modId = mod.id;
+    g.applyMatrix4(modifierMatrix(mod));
+    const mesh = new THREE.Mesh(geo, isAdd ? (isSel?matModAddSel:matModAdd) : (isSel?matModSubSel:matModSub));
+    g.add(mesh);
+    const wire = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 25), isAdd ? matModWireAdd : matModWireSub);
+    g.add(wire);
+    root.add(g); modObjs.push(g);
+  }
+}
 function updateGhost(){
   if (ghost){ ghost.geometry.dispose(); root.remove(ghost); ghost=null; }
-  if (!$('ghost').checked || !S.pos) return;
-  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(S.pos),3));
+  if (!$('ghost').checked || !(S.basePos || S.pos)) return;
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(S.basePos || S.pos),3));
   ghost = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({color:0x2a6fdb, wireframe:true, transparent:true, opacity:.18}));
   root.add(ghost);
 }
 function highlight(){
-  for (const g of sliceObjs){
-    const i = g.userData.slice, m = S.selSet.has(i) ? matSel : i===S.hov ? matHov : matBase;
-    g.children.forEach(c=>{ if (c.isMesh) c.material = m; });
+  if (isUnfold() && unfoldObj && S.unfold){
+    const mesh = unfoldObj.children[0];
+    const colAttr = mesh.geometry.getAttribute('color');
+    const c = new THREE.Color();
+    const f2i = S.unfold.faceToIsland;
+    for (let fi = 0; fi < S.unfold.faces; fi++){
+      const isl = f2i[fi];
+      const hex = S.selSet.has(isl) ? 0x3767d1 : isl === S.hov ? 0x9db7ec : PAL_ISLANDS[isl % PAL_ISLANDS.length];
+      c.setHex(hex);
+      const o = fi * 3;
+      colAttr.setXYZ(o, c.r, c.g, c.b);
+      colAttr.setXYZ(o+1, c.r, c.g, c.b);
+      colAttr.setXYZ(o+2, c.r, c.g, c.b);
+    }
+    colAttr.needsUpdate = true;
+  } else {
+    for (const g of sliceObjs){
+      const i = g.userData.slice, m = S.selSet.has(i) ? matSel : i===S.hov ? matHov : matBase;
+      g.children.forEach(c=>{ if (c.isMesh) c.material = m; });
+    }
   }
   document.querySelectorAll('#vsheets path.pc').forEach(p=>{
     const i = +p.dataset.slice; p.classList.toggle('sel', S.selSet.has(i)); p.classList.toggle('hov', i===S.hov && !S.selSet.has(i));
@@ -113,7 +184,15 @@ function view(kind, instant){
   if (instant || reduced){ tween=null; camera.position.copy(pos); controls.target.copy(c); controls.update(); }
   else tween = {p0:camera.position.clone(), q0:controls.target.clone(), p1:pos, q1:c, s:performance.now()};
 }
-function resize(){ const r=host.getBoundingClientRect(); if (!r.width) return; renderer.setSize(r.width, r.height); camera.aspect=r.width/Math.max(1,r.height); camera.updateProjectionMatrix(); }
+function resize(){
+  const r = host.getBoundingClientRect();
+  const w = Math.floor(r.width), h = Math.floor(r.height);
+  if (w <= 0 || h <= 0) return;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.render(scene, camera);
+}
 new ResizeObserver(resize).observe(host);
 const v3 = new THREE.Vector3();
 function toScreen(localPt){
@@ -139,34 +218,67 @@ const sgn = x => (x>0?'+':x<0?'−':'') + NF(Math.abs(x),1);
 const r1 = x => Math.round(x*10)/10;
 function selIds(){ return [...S.selSet].filter(i=>S.slices[i] && !S.slices[i].removed && S.slices[i].ex.length).sort((a,b)=>a-b); }
 const labOv = (wk, ids) => ids.length===1 ? ['h_ov',{wk, i:ids[0]+1}] : ['h_ovm',{wk, n:ids.length}];
-function updateHint(){ $('hint3d').textContent = tr(isWaffle() ? 'hint3d_w' : 'hint3d'); }
+function updateHint(){ $('hint3d').textContent = tr(isUnfold() ? 'hint3d_u' : isInterlocking() ? 'hint3d_w' : 'hint3d'); }
+function activeFrameOf(ids){
+  const f = ids.length ? S.slices[ids[0]] : null;
+  return (f && f.fr) ? f.fr : S.frame;
+}
 function updateGizmo(){
   $('bMove').classList.toggle('on', S.tmode==='translate'); $('bRot').classList.toggle('on', S.tmode==='rotate');
+  const bs = $('bScale');
+  if (bs){ bs.style.display = S.modSel ? '' : 'none'; bs.classList.toggle('on', S.tmode==='scale'); }
   updateHint();
   if (gz || pdrag) return;
-  const ids = selIds();
-  if (!ids.length || !S.frame || isWaffle()){ tc.detach(); tcHelper.visible = false; return; }
-  const f = S.slices[ids[0]], l = S.slices[ids[ids.length-1]], o = S.ov[ids[0]]||{}, t = +P.thick, {u,v,n} = S.frame;
-  pivot.position.set(S.fdims[0]/2 + (+o.dx||0), S.fdims[1]/2 + (+o.dy||0), (f.phys + l.phys + t)/2).applyMatrix4(frameMatrix());
+  // Modifier gizmo (W move, E rotate, R scale)
+  if (S.modSel){
+    const mod = (S.mods||[]).find(m=>m.id===S.modSel && m.enabled);
+    if (!mod){ tc.detach(); tcHelper.visible = false; return; }
+    pivot.position.set(+mod.pos[0]||0, +mod.pos[1]||0, +mod.pos[2]||0);
+    pivot.rotation.set(THREE.MathUtils.degToRad(+mod.rot[0]||0), THREE.MathUtils.degToRad(+mod.rot[1]||0), THREE.MathUtils.degToRad(+mod.rot[2]||0), 'XYZ');
+    pivot.scale.set(1, 1, 1);
+    tc.setMode(S.tmode);
+    tc.showX = tc.showY = tc.showZ = true;
+    tc.attach(pivot); tcHelper.visible = true;
+    return;
+  }
+  if (isUnfold()){ tc.detach(); tcHelper.visible = false; return; }
+  const ids = selIds().filter(i => S.slices[i].fam !== 'BASE');
+  const fr = activeFrameOf(ids);
+  if (!ids.length || !fr){ tc.detach(); tcHelper.visible = false; return; }
+  const f = S.slices[ids[0]], l = S.slices[ids[ids.length-1]], o = S.ov[ids[0]]||{}, tl = l.t || +P.thick, {u,v,n} = fr;
+  const inter = isInterlocking();
+  if (inter && f.ex.length){
+    const [x0,y0,x1,y1] = bboxOf(toMM(f.ex[0].outer));
+    pivot.position.set((x0+x1)/2, (y0+y1)/2, f.phys + (f.t||+P.thick)/2).applyMatrix4(frameMatrix(fr));
+  } else {
+    pivot.position.set(S.fdims[0]/2 + (+o.dx||0), S.fdims[1]/2 + (+o.dy||0), (f.phys + l.phys + tl)/2).applyMatrix4(frameMatrix(fr));
+  }
   pivot.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(u,v,n));
-  tc.setMode(S.tmode); tc.showX = tc.showY = S.tmode!=='rotate'; tc.showZ = true;
+  pivot.scale.set(1, 1, 1);
+  const mode = inter ? 'translate' : (S.tmode==='scale' ? 'translate' : S.tmode);
+  tc.setMode(mode);
+  tc.showX = tc.showY = !inter && mode!=='rotate';
+  tc.showZ = true;
   tc.attach(pivot); tcHelper.visible = true;
 }
 function setTool(m){ S.tmode = m; updateGizmo(); }
 // Preview without recomputing: move the already-built meshes
 function previewMove(ids, du, dv, dn, ang, c){
-  const {u,v,n} = S.frame, first = ids[0], set = new Set(ids);
+  const fr = activeFrameOf(ids), {u,v,n} = fr, first = ids[0], set = new Set(ids), inter = isInterlocking();
   const q = new THREE.Quaternion().setFromAxisAngle(n, ang);
   for (const g of sliceObjs){
     const i = g.userData.slice; g.position.set(0,0,0); g.quaternion.identity();
-    if (dn && i >= first) g.position.addScaledVector(n, dn);
+    if (!inter && dn && i >= first) g.position.addScaledVector(n, dn);
     if (set.has(i)){
-      g.position.addScaledVector(u, du).addScaledVector(v, dv);
-      if (ang){ g.quaternion.copy(q); g.position.add(c.clone().sub(c.clone().applyQuaternion(q))); }
+      if (inter) g.position.addScaledVector(n, dn);
+      else {
+        g.position.addScaledVector(u, du).addScaledVector(v, dv);
+        if (ang){ g.quaternion.copy(q); g.position.add(c.clone().sub(c.clone().applyQuaternion(q))); }
+      }
     }
   }
   rodObjs.forEach(o=>o.visible = !(du||dv||dn||ang));
-  showReadout(du, dv, dn, ang);
+  showReadout(inter?0:du, inter?0:dv, dn, inter?0:ang);
 }
 function showReadout(du, dv, dn, ang){
   const parts = [];
@@ -177,44 +289,78 @@ function showReadout(du, dv, dn, ang){
   $('dim').innerHTML = parts.length ? `<span class="ro">${parts.join(' · ')}</span>` : '';
   $('dim').style.display = parts.length ? 'block' : 'none';
 }
-const gapBefore = i => i>0 ? S.slices[i].phys - (S.slices[i-1].phys + (+P.thick)) : 0;
+const gapBefore = i => i>0 ? S.slices[i].phys - (S.slices[i-1].phys + (S.slices[i-1].t || +P.thick)) : 0;
 function commitMove(ids, d, gk){
   showReadout(0,0,0,0);
-  const first = ids[0];
-  const du=r1(d.du||0), dv=r1(d.dv||0), deg=Math.round((d.ang||0)*180/Math.PI*2)/2;
-  const dn = first>0 ? Math.max(r1(d.dn||0), -r1(gapBefore(first))) : 0;
+  const inter = isInterlocking();
+  const valid = ids.filter(i => S.slices[i] && S.slices[i].fam !== 'BASE');
+  if (!valid.length){ updateGizmo(); return; }
+  const first = valid[0];
+  const du = inter ? 0 : r1(d.du||0), dv = inter ? 0 : r1(d.dv||0), deg = inter ? 0 : Math.round((d.ang||0)*180/Math.PI*2)/2;
+  const dn = inter ? r1(d.dn||0) : (first>0 ? Math.max(r1(d.dn||0), -r1(gapBefore(first))) : 0);
   if (!du && !dv && !dn && !deg){ for (const g of sliceObjs){ g.position.set(0,0,0); g.quaternion.identity(); } rodObjs.forEach(o=>o.visible=true); updateGizmo(); return; }
-  const label = deg ? labOv('mv_rot', ids) : (dn && !du && !dv) ? labOv('mv_axis', [first]) : labOv('mv_xy', ids);
+  const label = deg ? labOv('mv_rot', valid) : (dn && !du && !dv) ? labOv('mv_axis', inter?valid:[first]) : labOv('mv_xy', valid);
   mutate(label, ()=>{
     const add = (i, f, x) => { if (!x) return; const o = S.ov[i] || (S.ov[i]={}); let nv = r1((+o[f]||0) + x);
       if (f==='rot') nv = ((nv+180)%360+360)%360-180;
       if (nv) o[f]=nv; else delete o[f]; if (!Object.keys(o).length) delete S.ov[i]; };
-    for (const i of ids){ add(i,'dx',du); add(i,'dy',dv); add(i,'rot',deg); }
-    add(first,'move',dn);
+    for (const i of valid){ add(i,'dx',du); add(i,'dy',dv); add(i,'rot',deg); if (inter) add(i,'move',dn); }
+    if (!inter) add(first,'move',dn);
   }, gk);
 }
 function nudge(field, d){
-  const ids = selIds(); if (!ids.length || isWaffle()) return;
+  const ids = selIds().filter(i=>S.slices[i].fam!=='BASE'); if (!ids.length) return;
+  if (isInterlocking()){
+    commitMove(ids, {dn:d}, 'nudge:move:'+ids.join(','));
+    return;
+  }
   commitMove(ids, {du:field==='dx'?d:0, dv:field==='dy'?d:0, dn:field==='move'?d:0}, 'nudge:'+field+':'+ids.join(','));
 }
 tc.addEventListener('dragging-changed', e=>{
   controls.enabled = !e.value;
-  if (e.value){ gz = {ids:selIds(), p0:pivot.position.clone(), q0:pivot.quaternion.clone()}; }
-  else if (gz){ const d = gizmoDelta(), g = gz; gz = null; commitMove(g.ids, d); }
+  if (e.value){
+    if (S.modSel){
+      const mod = (S.mods||[]).find(m=>m.id===S.modSel);
+      gz = mod ? { modId:mod.id, size0:mod.size.slice() } : null;
+    } else {
+      gz = {ids:selIds().filter(i=>S.slices[i].fam!=='BASE'), p0:pivot.position.clone(), q0:pivot.quaternion.clone()};
+    }
+  } else if (gz){
+    const g = gz; gz = null;
+    if (g.modId){
+      const p = [pivot.position.x, pivot.position.y, pivot.position.z];
+      const eu = new THREE.Euler().setFromQuaternion(pivot.quaternion, 'XYZ');
+      const rt = [THREE.MathUtils.radToDeg(eu.x), THREE.MathUtils.radToDeg(eu.y), THREE.MathUtils.radToDeg(eu.z)];
+      const sz = [g.size0[0]*Math.abs(pivot.scale.x), g.size0[1]*Math.abs(pivot.scale.y), g.size0[2]*Math.abs(pivot.scale.z)];
+      pivot.scale.set(1,1,1);
+      updateModifierTransform(g.modId, p, rt, sz);
+    } else {
+      const d = gizmoDelta(); commitMove(g.ids, d);
+    }
+  }
 });
-tc.addEventListener('objectChange', ()=>{ if (!gz) return; const d = gizmoDelta(); previewMove(gz.ids, d.du, d.dv, d.dn, d.ang, gz.p0); });
+tc.addEventListener('objectChange', ()=>{
+  if (!gz) return;
+  if (gz.modId){
+    const o = modObjs.find(g=>g.userData.modId===gz.modId);
+    if (o){ o.position.copy(pivot.position); o.quaternion.copy(pivot.quaternion); o.scale.copy(pivot.scale); }
+    return;
+  }
+  const d = gizmoDelta(); previewMove(gz.ids, d.du, d.dv, d.dn, d.ang, gz.p0);
+});
 function gizmoDelta(){
-  const {u,v,n} = S.frame, d = pivot.position.clone().sub(gz.p0);
+  const {u,v,n} = activeFrameOf(gz.ids), d = pivot.position.clone().sub(gz.p0);
   const qd = pivot.quaternion.clone().multiply(gz.q0.clone().invert());
   return {du:d.dot(u), dv:d.dot(v), dn:d.dot(n), ang:2*Math.atan2(new THREE.Vector3(qd.x,qd.y,qd.z).dot(n), qd.w)};
 }
 // Dragging the selected piece: separates along the cutting direction
 function startPieceDrag(e){
-  const ids = selIds(); if (!ids.length || ids[0]===0 || isWaffle()) return false;
-  const n = S.frame.n, c = pivot.position.clone();
+  const inter = isInterlocking();
+  const ids = selIds().filter(i=>S.slices[i].fam!=='BASE'); if (!ids.length || (!inter && ids[0]===0)) return false;
+  const n = activeFrameOf(ids).n, c = pivot.position.clone();
   const [hx,hy] = toScreen(c), [ax,ay] = toScreen(c.clone().addScaledVector(n, 10));
   const dx = ax-hx, dy = ay-hy, len = Math.hypot(dx,dy); if (len < 2) return false;
-  pdrag = {ids, x:e.clientX, y:e.clientY, ux:dx/len, uy:dy/len, mmpx:10/len, dn:0, moved:false, c, min:-gapBefore(ids[0])};
+  pdrag = {ids, x:e.clientX, y:e.clientY, ux:dx/len, uy:dy/len, mmpx:10/len, dn:0, moved:false, c, min:inter?-1000:-gapBefore(ids[0])};
   controls.enabled = false; renderer.domElement.setPointerCapture(e.pointerId);
   return true;
 }
@@ -239,16 +385,26 @@ function pickHit(e){
   ray.setFromCamera(new THREE.Vector2((e.clientX-r.left)/r.width*2-1, -(e.clientY-r.top)/r.height*2+1), camera);
   return ray.intersectObjects(sliceObjs, true).find(h=>h.object.isMesh) || null;
 }
-function pick(e){ const h = pickHit(e); return h ? h.object.userData.slice : -1; }
+function pickSliceFromHit(hit){
+  if (!hit) return -1;
+  if (isUnfold() && hit.object.userData.unfold && S.unfold && hit.faceIndex != null){
+    const isl = S.unfold.faceToIsland[hit.faceIndex];
+    return isl != null ? isl : -1;
+  }
+  return hit.object.userData.slice != null ? hit.object.userData.slice : -1;
+}
+function pick(e){ return pickSliceFromHit(pickHit(e)); }
 // Is the clicked point on the selection? With ~10 px tolerance, since a 3 mm slice is 2 px on screen
 function onSelection(hit){
-  const ids = selIds(); if (!hit || !ids.length || isWaffle()) return false;
+  const ids = selIds().filter(i=>S.slices[i].fam!=='BASE'); if (!hit || !ids.length || isUnfold()) return false;
   if (S.selSet.has(hit.object.userData.slice)) return true;
-  const n = S.frame.n, c = pivot.position.clone();
+  if (isInterlocking()) return false;
+  const fr = activeFrameOf(ids), n = fr.n, c = pivot.position.clone();
   const [hx,hy] = toScreen(c), [ax,ay] = toScreen(c.clone().addScaledVector(n, 10)), len = Math.hypot(ax-hx, ay-hy) || 1;
-  const tol = Math.max(+P.thick, 10*10/len);
-  const w = root.worldToLocal(hit.point.clone()).dot(n) - S.frame.off[2];
-  const a = S.slices[ids[0]].phys, b = S.slices[ids[ids.length-1]].phys + (+P.thick);
+  const lSlice = S.slices[ids[ids.length-1]], tl = lSlice.t || +P.thick;
+  const tol = Math.max(tl, 10*10/len);
+  const w = root.worldToLocal(hit.point.clone()).dot(n) - fr.off[2];
+  const a = S.slices[ids[0]].phys, b = lSlice.phys + tl;
   return w > a - tol && w < b + tol;
 }
 renderer.domElement.addEventListener('pointerdown', e=>{
@@ -260,7 +416,7 @@ renderer.domElement.addEventListener('pointermove', e=>{
   if (pdrag){ movePieceDrag(e); return; }
   if (e.buttons) return;
   if (!pickPending) requestAnimationFrame(()=>{ const ev=pickPending; pickPending=null; if (!ev) return;
-    const hit = pickHit(ev); setHover(hit ? hit.object.userData.slice : -1);
+    const hit = pickHit(ev); setHover(pickSliceFromHit(hit));
     renderer.domElement.style.cursor = tc.axis ? '' : onSelection(hit) ? 'grab' : (S.hov>=0 ? 'pointer' : '');
   });
   pickPending = e;
@@ -277,4 +433,4 @@ function setHover(i){
   S.hov = i; highlight();
 }
 
-export { applyMaterialLook, applyTheme3D, build3D, camera, commitMove, controls, down, endPieceDrag, gapBefore, ghost, gizmoDelta, grid, gridScale, gz, highlight, host, labOv, matBase, matEdge, matHov, matRod, matSel, movePieceDrag, nudge, onSelection, pdrag, pick, pickHit, pickPending, pivot, previewMove, r1, ray, reduced, renderer, resize, rodObjs, root, scene, selIds, setHover, setTool, sgn, showReadout, sliceById, sliceObjs, startPieceDrag, sun, tc, tcHelper, toScreen, tween, updateGhost, updateGizmo, updateHint, v3, view };
+export { applyMaterialLook, applyTheme3D, build3D, buildModPreviews, camera, commitMove, controls, down, endPieceDrag, gapBefore, ghost, gizmoDelta, grid, gridScale, gz, highlight, host, labOv, matBase, matEdge, matHov, matRod, matSel, movePieceDrag, nudge, onSelection, pdrag, pick, pickHit, pickPending, pivot, previewMove, r1, ray, reduced, renderer, resize, rodObjs, root, scene, selIds, setHover, setTool, sgn, showReadout, sliceById, sliceObjs, startPieceDrag, sun, tc, tcHelper, toScreen, tween, updateGhost, updateGizmo, updateHint, v3, view };

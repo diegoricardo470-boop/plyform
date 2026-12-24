@@ -12,7 +12,7 @@ A free, open source web app (GPL-3.0-or-later) that turns a 3D model (STL/OBJ) i
 - Repository: https://github.com/diegoricardo470-boop/plyform
 - Maintainer: Diego Navarro. He speaks Spanish: talk to him in Spanish. Code, comments and commit messages stay in English.
 
-## Current state (v0.2.0, published)
+## Current state (v0.2.1, published)
 
 Done:
 - Techniques: stacked slices (Z, X, Y or tilted), twist, waffle grid with adjustable slot clearance.

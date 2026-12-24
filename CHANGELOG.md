@@ -2,6 +2,11 @@
 
 All notable changes to Plyform are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] — 2026-12-24
+
+### Fixed
+- CNC router: parts are now at least one endmill diameter plus 2 mm apart, and that far from the edge. Before, the default 3 mm gap was narrower than the endmill.
+
 ## [0.2.0] — 2026-12-24
 
 ### Techniques

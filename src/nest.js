@@ -1,7 +1,7 @@
 // Plyform — Nesting: placing the parts on sheets.
 // Copyright (C) 2026 Diego Navarro. Licensed under the GNU GPL v3 or later (see LICENSE and NOTICE).
 
-import { CL, P, S, SC, normThick } from './core.js';
+import { edgeGap, partGap, CL, P, S, SC, normThick } from './core.js';
 import { bboxOf, bboxRot, boolEx, exArea, exPaths, innerPoint, minRectAngle, offsetEx, rot, toMM } from './geometry.js';
 
 // ---------- Sheet nesting ----------
@@ -103,7 +103,7 @@ function nestGroup(groupPieces, W, H, sp, m, matId, thickness){
   return { sheets, inHoles, over, overAt, fit, usedArea };
 }
 function nest(){
-  const W=+P.sheetW-2*P.margin, H=+P.sheetH-2*P.margin, sp=+P.spacing, m=+P.margin;
+  const sp=partGap(), m=edgeGap(), W=+P.sheetW-2*m, H=+P.sheetH-2*m;
   const buckets = new Map();
   for (const p of S.pieces){
     const matId = p.matId || P.material;

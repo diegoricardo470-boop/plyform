@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Diego Navarro. Licensed under the GNU GPL v3 or later (see LICENSE and NOTICE).
 
 const CL = window.ClipperLib;
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const REPO_URL = 'https://github.com/diegoricardo470-boop/plyform';
 const SC = 1000;                       // 1 Clipper unit = 1 µm
 const AXI = {x:0, y:1, z:2};
@@ -78,6 +78,10 @@ const isPrint = () => procOf()==='print';
 const isCNC = () => procOf()==='cnc';
 const isLaser = () => procOf()==='laser';
 const toolRadius = () => Math.max(0, (+(P.mfg && P.mfg.toolDiameter) || 0) / 2);
+// Free space the endmill needs around every part: its own diameter plus a 2 mm strip.
+const toolRoom = () => procOf()==='cnc' ? (+(P.mfg && P.mfg.toolDiameter) || 0) + 2 : 0;
+const partGap = () => Math.max(+P.spacing || 0, toolRoom());
+const edgeGap = () => Math.max(+P.margin || 0, toolRoom());
 // Sync legacy mirror fields (P.kerf, P.slotFit) from P.mfg for v0.1 compatibility
 function syncMfgMirrors(){
   if (!P.mfg) P.mfg = defaultMfg();
@@ -94,4 +98,4 @@ const isInterlocking = () => isWaffle() || isRibs() || isRadial();
 const axisLabel = () => P.axis==='tilt' ? '∠' : P.axis.toUpperCase();
 const $ = id => document.getElementById(id);
 
-export { VERSION, REPO_URL, $, AXI, CL, CNC_TOOLS, MATERIALS, MAT_FILE_TAG, MFG_PRESETS, P, PROCESSES, RELIEF_TYPES, S, SC, SHEETS, TECHS, UV, axisLabel, baseThickAt, defaultMfg, effectiveThick, isCNC, isInterlocking, isLaser, isPrint, isRadial, isRibs, isUnfold, isWaffle, normThick, parseThickPattern, procOf, syncMfgMirrors, toolRadius };
+export { VERSION, REPO_URL, $, AXI, CL, CNC_TOOLS, MATERIALS, MAT_FILE_TAG, MFG_PRESETS, P, PROCESSES, RELIEF_TYPES, S, SC, SHEETS, TECHS, UV, axisLabel, baseThickAt, defaultMfg, edgeGap, effectiveThick, isCNC, isInterlocking, isLaser, isPrint, isRadial, isRibs, isUnfold, isWaffle, partGap, normThick, parseThickPattern, procOf, syncMfgMirrors, toolRadius };
